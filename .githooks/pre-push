@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# Run this repo's gate before anything leaves the machine.
+#
+# WHY pre-push AND NOT pre-commit
+#
+# A gate here is tens of targets and minutes of work. Blocking every commit on it
+# trains people to reach for --no-verify, and a hook everyone bypasses is worse than
+# no hook: it reads as coverage that is not there. Push is the last moment the cost
+# is worth paying, and the moment before other people see the work.
+#
+# WHY IT EXISTS AT ALL
+#
+# Every AGENTS.md in this fleet ends with some form of "run the gate before
+# committing", and nothing was behind any of them. That is Rule 0 applied to the
+# instruction itself: a convention enforced by nobody is decoration.
+#
+# Claude Code's Stop hook covers the same ground, but only for Claude. This covers
+# the human, and it is the only one of the two that survives a clone.
+#
+# WHY THE COMMAND IS NOT WRITTEN HERE
+#
+# It is read from .claude/repo.json, which the shared hooks in ~/.claude/hooks/
+# already read. Seven repos disagree about what their gate is called: ops and
+# lwp-presentations use `npm run check`, career and plan use `npm test` because their
+# `check` deliberately skips the validators, englishmaa and studio use `make check`.
+# Hardcoding that here would make seven copies of this file that drift, and the first
+# one to drift would be the one that stopped running anything.
+#
+# Escape hatch: SKIP_GATE=1 git push. It prints what it skipped, because a silent
+# bypass is how a gate stops meaning anything.
+set -uo pipefail
+
+cd "$(git rev-parse --show-toplevel)"
+
+if [ "${SKIP_GATE:-}" = "1" ]; then
+  echo "pre-push: SKIP_GATE=1, gate NOT run. You are pushing unverified work." >&2
+  exit 0
+fi
+
+CFG=".claude/repo.json"
+if [ ! -f "$CFG" ]; then
+  echo "pre-push: no $CFG, so this hook does not know what the gate is. Add one." >&2
+  exit 1
+fi
+
+# python3 rather than jq: jq is not installed everywhere, and a gate that cannot run
+# because a parser is missing is a gate that gets uninstalled.
+GATE=$(python3 -c 'import json,sys; print(json.load(open(".claude/repo.json")).get("gate",""))')
+if [ -z "$GATE" ]; then
+  echo "pre-push: $CFG has no \"gate\". Nothing to run, which is not the same as passing." >&2
+  exit 1
+fi
+
+echo "pre-push: running \`$GATE\`. SKIP_GATE=1 to bypass."
+
+if ! eval "$GATE"; then
+  echo >&2
+  echo "pre-push: the gate failed. Fix it, or push with SKIP_GATE=1 and say why." >&2
+  exit 1
+fi
+
+# The agent layer is configuration, and configuration deserves the regression testing
+# code gets. The AI-native SDLC playbook puts it plainly: run evals "on any change to
+# CLAUDE.md, skills or hooks, since that configuration steers the agent."
+#
+# Here rather than in CI, for two reasons. It lives in $HOME and is in no repo, so
+# there is no commit for CI to trigger on. And these repos are private, so a CI minute
+# is billed while this one is free.
+#
+# Absent, it is skipped rather than failed: the hooks are a personal layer and a
+# teammate cloning this repo does not have them.
+EVALS="$HOME/.claude/hooks/evals/run.py"
+if [ -f "$EVALS" ]; then
+  if ! python3 "$EVALS"; then
+    echo >&2
+    echo "pre-push: the hook layer's own evals failed. A guard is not doing what it claims." >&2
+    exit 1
+  fi
+fi
+
+# The slop-word list no repo guard covers. career and plan already run this inside
+# their own gate; the others do not, and for them this is the only place it runs.
+PROSE="$HOME/.claude/scripts/check-prose.py"
+if [ -f "$PROSE" ]; then
+  python3 "$PROSE" --staged || {
+    echo "pre-push: prose check failed on staged files." >&2
+    exit 1
+  }
+fi
+
+echo "pre-push: gate passed."

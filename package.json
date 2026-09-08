@@ -2,6 +2,7 @@
   "name": "kidzode",
   "private": true,
   "scripts": {
+    "prepare": "git config core.hooksPath .githooks || echo 'pre-push not installed: not a git checkout'",
     "dev": "next dev --turbopack",
     "build": "next build",
     "start": "next start"
